@@ -125,6 +125,11 @@ void Client::note_readiness(const platform::Pollable& polled, bool readable) {
   readiness_ = readable;
 }
 
+auto Client::noted_readiness() -> std::optional<bool> {
+  const platform::Lock lock{owner_mutex_};
+  return readiness_;
+}
+
 std::optional<std::uint64_t> Client::next_deadline_us() const {
   const auto state = published_state_.load(std::memory_order_acquire);
   if (!commands_.empty() &&

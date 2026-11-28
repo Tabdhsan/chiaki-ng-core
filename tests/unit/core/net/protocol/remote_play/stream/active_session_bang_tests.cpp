@@ -1,3 +1,4 @@
+#include "src/core/net/protocol/remote_play/stream/video_reorder_queue.hpp"
 #include "tests/unit/core/net/protocol/remote_play/stream/active_session_rig.hpp"
 
 #include <gtest/gtest.h>
@@ -21,6 +22,8 @@ namespace takion = libchiaking::net::protocol::takion;
 using remote_play::ActiveHandshakeState;
 using remote_play::ActiveSessionError;
 using Family = takion::PacketFamily;
+constexpr auto reorder_timeout_us =
+    remote_play::VideoReorderQueue::head_timeout_us;
 
 class ActiveSessionHandshake : public ::testing::Test {
  protected:
@@ -328,9 +331,8 @@ class ActiveSessionHandshake : public ::testing::Test {
         enqueue_version_nine(Family::video, fec_video_source));
     ASSERT_NO_FATAL_FAILURE(
         enqueue_version_nine(Family::video, fec_video_parity));
-    ASSERT_TRUE(session().pump_once());
-    EXPECT_FALSE(session().take_media_event());
-    advance(16'001);
+    // The parity unit belongs to the frame with the gap, so it is released
+    // at once and FEC repairs the frame without waiting out the reorder window.
     ASSERT_TRUE(session().pump_once());
     const auto recovered_video = session().take_media_event();
     ASSERT_TRUE(recovered_video);
@@ -356,7 +358,7 @@ class ActiveSessionHandshake : public ::testing::Test {
     ASSERT_NO_FATAL_FAILURE(enqueue_version_nine(Family::video, incomplete));
     ASSERT_NO_FATAL_FAILURE(enqueue_version_nine(Family::video, following));
     ASSERT_TRUE(session().pump_once());
-    advance(16'001);
+    advance(reorder_timeout_us + 1);
     ASSERT_TRUE(session().pump_once());
     EXPECT_TRUE(session().take_media_event());
     ASSERT_TRUE(session().pump_once());
@@ -784,6 +786,41 @@ TEST_F(ActiveSessionHandshake,
       reach_ready(9, takion::ControllerConnectionType::dualsense, true));
   ASSERT_NO_FATAL_FAILURE(rig->install_sender());
   const auto before = wire().sent.size();
+  // Unit 0 of frames 1 and 2, with frame 1's unit 1 (packet 2) missing: the
+  // gap may end frame 1, so frame 2 is held for the reorder window.
+  for (unsigned index = 1; index <= 2; ++index) {
+    std::vector<std::byte> payload(23);
+    payload[1] = static_cast<std::byte>(index * 2 - 1);
+    payload[3] = static_cast<std::byte>(index);
+    payload[6] = std::byte{4};
+    payload[22] = std::byte{0x51};
+    ASSERT_NO_FATAL_FAILURE(
+        enqueue_version_nine(Family::video, std::move(payload)));
+  }
+  ASSERT_TRUE(session().pump_once());
+  ASSERT_TRUE(session().pump_once());
+  advance(reorder_timeout_us);
+  ASSERT_TRUE(session().pump_once());
+  const std::array idr{std::byte{8}, std::byte{25}};
+  EXPECT_EQ(count_data(before, 11, idr), 0U);
+  advance(1);
+  ASSERT_TRUE(session().pump_once());
+  ASSERT_TRUE(session().pump_once());
+  EXPECT_EQ(count_data(before, 11, idr), 1U);
+  ASSERT_NO_FATAL_FAILURE(expect_stop_after_one_close());
+}
+
+TEST_F(ActiveSessionHandshake,
+       IntraFrameFecFailureRequestsAnIdrWhenTheNextFrameArrives) {
+  ASSERT_NO_FATAL_FAILURE(
+      reach_ready(9, takion::ControllerConnectionType::dualsense, true));
+  ASSERT_NO_FATAL_FAILURE(rig->install_sender());
+  const auto before = wire().sent.size();
+  // Packets 1 and 2 are unit 1 of two-unit frames 1 and 2 (no parity); each
+  // frame's unit 0 is lost. The gap is inside the frame, so the reorder queue
+  // releases each unit at once, and the assembler gives frame 1 up, which
+  // requests an IDR, when frame 2's unit arrives. No reorder wait is involved.
+  const std::array idr{std::byte{8}, std::byte{25}};
   for (unsigned index = 1; index <= 2; ++index) {
     std::vector<std::byte> payload(23);
     payload[1] = static_cast<std::byte>(index);
@@ -793,15 +830,17 @@ TEST_F(ActiveSessionHandshake,
     payload[22] = std::byte{0x51};
     ASSERT_NO_FATAL_FAILURE(
         enqueue_version_nine(Family::video, std::move(payload)));
+    ASSERT_TRUE(session().pump_once());
+    // Frame 1 is still open after its own unit; it is given up (one IDR)
+    // as soon as frame 2's unit reaches the assembler.
+    EXPECT_EQ(count_data(before, 11, idr), index == 1 ? 0U : 1U);
   }
-  ASSERT_TRUE(session().pump_once());
-  ASSERT_TRUE(session().pump_once());
-  advance(16'000);
-  ASSERT_TRUE(session().pump_once());
-  const std::array idr{std::byte{8}, std::byte{25}};
-  EXPECT_EQ(count_data(before, 11, idr), 0U);
-  advance(1);
-  ASSERT_TRUE(session().pump_once());
+  while (const auto event = session().take_media_event()) {
+    const auto* video = std::get_if<takion::client_event::EncodedVideo>(&*event);
+    ASSERT_NE(video, nullptr);
+    EXPECT_TRUE(video->profile_header);
+  }
+  advance(reorder_timeout_us + 1);
   ASSERT_TRUE(session().pump_once());
   EXPECT_EQ(count_data(before, 11, idr), 1U);
   ASSERT_NO_FATAL_FAILURE(expect_stop_after_one_close());

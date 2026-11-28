@@ -80,8 +80,11 @@ auto LocalStreamPreparation::make_reference_fallback_calibration(
   if (!profile) return std::nullopt;
   senkusha::RttStatistics rtt{};
   rtt.adjusted_mean = std::chrono::microseconds{fallback_rtt_us};
-  return senkusha::Result{profile->version(), rtt, senkusha::mtu_upper_bound,
-                          senkusha::mtu_upper_bound, *profile};
+  // When the MTU probe fails, assume a tunnel-safe size rather than the largest one: over a VPN such as
+  // Tailscale (MTU 1280) the largest size fragments or drops, and a smaller one costs only a few more packets.
+  constexpr std::uint32_t tunnel_safe_mtu = 1280;
+  const auto fallback_mtu = std::min<std::uint32_t>(tunnel_safe_mtu, senkusha::mtu_upper_bound);
+  return senkusha::Result{profile->version(), rtt, fallback_mtu, fallback_mtu, *profile};
 }
 
 auto LocalStreamPreparation::resolve_local_did(

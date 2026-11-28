@@ -165,11 +165,13 @@ void SessionDiagnostics::health(
         value.late_reads != reported_late_reads_) {
       write(platform::LogSeverity::warning,
             std::format("{} video loss: {} lost ranges, {} not repaired by "
-                        "FEC; {} reorder skips; {} late socket reads, longest "
+                        "FEC; {} reorder skips; {} late socket reads ({} with "
+                        "data already waiting, the rest idle), longest "
                         "{} us; socket buffer {} bytes",
                         diagnostics::name(component()), value.lost_ranges,
                         value.unrepaired_ranges, value.reorder_skipped,
-                        value.late_reads, value.longest_read_gap_us,
+                        value.late_reads, value.late_reads_with_data,
+                        value.longest_read_gap_us,
                         value.socket_receive_buffer));
       reported_lost_ranges_ = value.lost_ranges;
       reported_late_reads_ = value.late_reads;

@@ -1635,7 +1635,11 @@ void ActiveSession::note_read(std::uint64_t now_us) noexcept {
     const auto gap = now_us - *last_read_us_;
     diagnostics_.longest_read_gap_us =
         std::max(diagnostics_.longest_read_gap_us, gap);
-    if (gap > late_read_us) ++diagnostics_.late_reads;
+    if (gap > late_read_us) {
+      ++diagnostics_.late_reads;
+      if (takion_->client().noted_readiness().value_or(false))
+        ++diagnostics_.late_reads_with_data;
+    }
   }
   last_read_us_ = now_us;
 }

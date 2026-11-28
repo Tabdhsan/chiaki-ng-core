@@ -8,6 +8,15 @@
 #include <set>
 #include <utility>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+static constexpr bool sweeps_local_subnets = true;
+#else
+static constexpr bool sweeps_local_subnets = false;
+#endif
+
 namespace libchiaking::consoles {
 
 SearchPlan::SearchPlan(SearchRanges ranges, bool broadcasts) noexcept
@@ -85,12 +94,32 @@ auto SearchPlan::update_interfaces(
       const auto local = [&subnet](const platform::InterfaceInfo& interface) {
         return subnet.contains(interface.address);
       };
-      if (!ranges_.network_of(subnet).network() &&
+      // Elsewhere, the local subnet is left to broadcast. A sideloaded iOS app has no
+      // multicast entitlement, so broadcasts never leave the phone: sweep it by unicast.
+      if (!sweeps_local_subnets && !ranges_.network_of(subnet).network() &&
           std::ranges::any_of(usable, local))
         continue;
       for (std::size_t index = 0; index < subnet.host_count(); ++index)
         targets.insert(subnet.host(index).ipv4_number());
       active.push_back(subnet);
+    }
+  }
+  // Unicast ranges are opt-in, so without this a sideloaded iPhone finds nothing:
+  // also sweep each broadcast-capable LAN interface's own subnet, at most the /24
+  // around its address (Subnet::parse refuses anything wider).
+  if (sweeps_local_subnets) {
+    for (const auto& interface : usable) {
+      if (!broadcasts(interface) || !interface.lan_adapter) continue;
+      const auto prefix = std::max<unsigned>(
+          interface.ipv4_prefix_length.value_or(Subnet::shortest_prefix),
+          Subnet::shortest_prefix);
+      const auto subnet = Subnet::parse(platform::to_string(interface.address) +
+                                        "/" + std::to_string(prefix));
+      if (!subnet || std::ranges::find(active, *subnet) != active.end())
+        continue;
+      for (std::size_t index = 0; index < subnet->host_count(); ++index)
+        targets.insert(subnet->host(index).ipv4_number());
+      active.push_back(*subnet);
     }
   }
   interfaces_ = std::move(usable);

@@ -66,6 +66,18 @@ class PosixSockets {
     set_cloexec(fd(handle.get()));
     set_nonblocking(fd(handle.get()));
     if (stream) suppress_sigpipe(fd(handle.get()));
+#ifdef SO_NET_SERVICE_TYPE
+    // Mark UDP datagrams as interactive voice (WMM voice class, DSCP EF), the highest uplink priority,
+    // so what the phone SENDS jumps its own Wi-Fi queue: on the stream socket that is controller input,
+    // acks and congestion reports. The marking only affects outbound packets; downlink video's
+    // priority is up to the router and the PS5. Voice is meant for small, latency-critical traffic,
+    // and everything this client sends over UDP is that (the stream, discovery, the senkusha probes),
+    // so nothing bulky crowds the class.
+    if (!stream) {
+      const int service = NET_SERVICE_TYPE_VO;
+      (void)::setsockopt(fd(handle.get()), SOL_SOCKET, SO_NET_SERVICE_TYPE, &service, sizeof(service));
+    }
+#endif
     return handle;
   }
 

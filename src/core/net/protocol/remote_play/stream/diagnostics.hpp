@@ -298,6 +298,9 @@ struct StreamDiagnostics {
   /// @brief Waits between two reads of the stream's socket longer than one
   /// frame at 60 fps since video began.
   std::uint64_t late_reads{};
+  /// @brief Of those, the reads that found the socket already readable: the
+  /// thread woke late while datagrams waited, rather than nothing arriving.
+  std::uint64_t late_reads_with_data{};
   /// @brief The negotiated Takion feature bits.
   std::uint32_t takion_features{};
   /// @brief The round trip.

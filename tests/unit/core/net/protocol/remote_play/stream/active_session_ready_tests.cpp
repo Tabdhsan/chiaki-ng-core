@@ -1,3 +1,4 @@
+#include "src/core/net/protocol/remote_play/stream/video_reorder_queue.hpp"
 #include "tests/unit/core/net/protocol/remote_play/stream/active_session_rig.hpp"
 
 #include <gtest/gtest.h>
@@ -149,7 +150,8 @@ TEST_F(ActiveSessionReady, NextDeadlineTracksReorderAndCongestion) {
   ASSERT_TRUE(session().pump_once());
   const auto due = session().next_deadline_us();
   ASSERT_TRUE(due);
-  EXPECT_EQ(*due, hole_at + 16'001);
+  EXPECT_EQ(*due,
+            hole_at + remote_play::VideoReorderQueue::head_timeout_us + 1);
   rig.clock.now_us = *due - 1;
   ASSERT_TRUE(session().pump_once());
   EXPECT_TRUE(rig.take_video_frames().empty());

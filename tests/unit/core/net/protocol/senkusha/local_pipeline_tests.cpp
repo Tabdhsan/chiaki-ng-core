@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -14,6 +15,11 @@ namespace {
 
 namespace takion = libchiaking::net::protocol::takion;
 namespace remote_play = libchiaking::net::protocol::remote_play;
+
+// The reference fallback calibration assumes a tunnel-safe MTU (e.g. Tailscale's 1280), capped by the
+// largest size the probe would try.
+constexpr std::uint32_t fallback_mtu = std::min<std::uint32_t>(
+    1280, libchiaking::net::protocol::senkusha::mtu_upper_bound);
 
 class LocalCalibratedPipelineFallback : public LocalPipelineRig {
  protected:
@@ -159,8 +165,8 @@ class LocalCalibratedPipelineRetainedRoute : public LocalPipelineRig {
       EXPECT_EQ(route.kind, remote_play::RouteKind::remote_rudp);
       EXPECT_EQ(route.dont_fragment, remote_play::DontFragmentPolicy::disabled);
       EXPECT_EQ(harness.state().dont_fragment, std::vector<bool>{false});
-      EXPECT_EQ(route.calibration.inbound_mtu, 1454U);
-      EXPECT_EQ(route.calibration.outbound_mtu, 1454U);
+      EXPECT_EQ(route.calibration.inbound_mtu, fallback_mtu);
+      EXPECT_EQ(route.calibration.outbound_mtu, fallback_mtu);
       EXPECT_EQ(route.calibration.round_trip_time.adjusted_mean.count(), 1000);
       EXPECT_EQ(route.calibration.takion_version, takion::takion_version_ps5);
       EXPECT_EQ(harness.state().close_count, 0U);

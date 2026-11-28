@@ -16,6 +16,10 @@
 #include <utility>
 #include <variant>
 
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
+
 namespace libchiaking::play {
 
 static_assert(LinkStatistics::dscp_count ==
@@ -159,7 +163,16 @@ auto Session::Core::begin() -> Expected<void, NotBegun> {
   const platform::Lock lock(mutex_);
   if (!claim()) return unexpected(NotBegun::already_begun);
   auto started = platform::Thread::start(
-      threading_, "session", platform::ThreadRole::session, [this] { run(); });
+      threading_, "session", platform::ThreadRole::session, [this] {
+#if defined(__APPLE__)
+        // This thread pumps the stream: it receives the video and audio and
+        // sends input, so a default-QoS thread that the scheduler parks
+        // behind UI or background work delays every frame and button press.
+        // Best effort; the session runs the same if the class is refused.
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+        run();
+      });
   if (!started) return unexpected(NotBegun::no_thread);
   thread_ = std::move(started.value());
   return {};

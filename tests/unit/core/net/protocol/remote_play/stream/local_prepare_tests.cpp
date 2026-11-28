@@ -262,8 +262,13 @@ TEST_P(LocalStreamFallbackCalibration, MatchesTheReferenceDefaults) {
   EXPECT_EQ(fallback->takion_version, version);
   EXPECT_EQ(fallback->wire_profile.version(), profile->version());
   EXPECT_EQ(fallback->wire_profile.ecdh_curve(), profile->ecdh_curve());
-  EXPECT_EQ(fallback->inbound_mtu, 1454U);
-  EXPECT_EQ(fallback->outbound_mtu, 1454U);
+  // Without a measured MTU the fallback assumes a tunnel-safe size (e.g. Tailscale's 1280), capped by the
+  // largest size the probe would try.
+  constexpr std::uint32_t tunnel_safe_mtu = 1280;
+  const auto fallback_mtu = std::min<std::uint32_t>(
+      tunnel_safe_mtu, libchiaking::net::protocol::senkusha::mtu_upper_bound);
+  EXPECT_EQ(fallback->inbound_mtu, fallback_mtu);
+  EXPECT_EQ(fallback->outbound_mtu, fallback_mtu);
   EXPECT_EQ(fallback->round_trip_time.adjusted_mean,
             std::chrono::microseconds{1000});
   EXPECT_EQ(fallback->round_trip_time.attempted, 0U);

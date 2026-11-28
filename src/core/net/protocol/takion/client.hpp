@@ -164,6 +164,11 @@ class Client final : private client_detail::ClientInboundHost {
   /// @param polled What was polled.
   /// @param readable Whether the poll found it readable.
   void note_readiness(const platform::Pollable& polled, bool readable);
+  /// @brief What the last note_readiness() kept for the next pump.
+  ///
+  /// @return Whether the socket was readable, or nothing when no exact note
+  ///     is held.
+  [[nodiscard]] auto noted_readiness() -> std::optional<bool>;
   /// @brief Reads when pump_once() next has work that no datagram brings,
   /// without waiting for a pump; callable from any thread.
   ///

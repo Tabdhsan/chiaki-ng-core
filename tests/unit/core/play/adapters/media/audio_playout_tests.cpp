@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <numeric>
 #include <optional>
 #include <vector>
@@ -144,12 +145,127 @@ TEST_F(AudioPlayoutTest, ADipBelowTheLineHoldsTheTrimOff) {
   auto playout = make();
   push(playout, 5760);
   ASSERT_TRUE(pull_and_refill(playout, 480, 24));
-  EXPECT_EQ(pull(playout, 2000), 2000U);
-  push(playout, 2000);
+  // Leaves 1760 frames, under a quarter above the 1920-frame target.
+  EXPECT_EQ(pull(playout, 4000), 4000U);
+  push(playout, 4000);
   ASSERT_TRUE(pull_and_refill(playout, 480, 22));
   EXPECT_EQ(playout.statistics().trims, 0U);
   ASSERT_TRUE(pull_and_refill(playout, 480, 50));
   EXPECT_EQ(playout.statistics().trims, 1U);
+}
+
+TEST_F(AudioPlayoutTest, CatchesUpGentlyFromAQuarterAboveTheTarget) {
+  // 2400 frames is 1.25 times the 1920-frame target: no skip, the excess is
+  // played out by resampling until the fill is back at the target.
+  auto playout = make();
+  push(playout, 2400 + 480);
+  ASSERT_TRUE(pull_and_refill(playout, 480, 300));
+  auto stats = playout.statistics();
+  EXPECT_EQ(stats.trims, 0U);
+  EXPECT_EQ(stats.trimmed_frames, 0U);
+  EXPECT_EQ(stats.underruns, 0U);
+  EXPECT_EQ(stats.caught_up_frames, 480U);
+  EXPECT_EQ(stats.buffered_frames, 1920U + 480U);
+
+  // Sitting at the target is left alone.
+  auto steady = make();
+  push(steady, 1920 + 480);
+  ASSERT_TRUE(pull_and_refill(steady, 480, 100));
+  stats = steady.statistics();
+  EXPECT_EQ(stats.trims, 0U);
+  EXPECT_EQ(stats.caught_up_frames, 0U);
+  EXPECT_EQ(stats.buffered_frames, 1920U + 480U);
+}
+
+TEST_F(AudioPlayoutTest, CatchingUpResamplesSmoothlyWithoutSeams) {
+  auto playout = make();
+  // Frame n carries n on the left and n + 1 on the right, continuously.
+  std::size_t next = 0;
+  const auto feed = [&](std::size_t frames) {
+    std::vector<std::int16_t> samples(frames * channels);
+    for (std::size_t frame = 0; frame < frames; ++frame, ++next) {
+      samples[frame * channels] = static_cast<std::int16_t>(next % 16000);
+      samples[frame * channels + 1] =
+          static_cast<std::int16_t>(next % 16000 + 1);
+    }
+    playout.push(samples);
+  };
+  feed(2880);
+  for (int round = 0; round < 50; ++round) {
+    ASSERT_EQ(pull(playout, 480), 480U);
+    feed(480);
+  }
+  ASSERT_EQ(playout.statistics().caught_up_frames, 0U);
+  std::vector<std::int16_t> pulled(480 * channels);
+  ASSERT_EQ(playout.pull(pulled), 480U);
+  // 0.5 % of 480 frames: two whole frames this pull, the rest carried over.
+  EXPECT_EQ(playout.statistics().caught_up_frames,
+            480U * AudioPlayout::catch_up_per_mille / 1000);
+  // Interpolated frames run a little faster than the source: the output never
+  // steps back or by more than two source frames, and the channels stay paired.
+  int merges = 0;
+  for (std::size_t frame = 1; frame < 480; ++frame) {
+    const auto step = pulled[frame * channels] - pulled[(frame - 1) * channels];
+    EXPECT_GE(step, 1) << frame;
+    EXPECT_LE(step, 2) << frame;
+    merges += step == 2 ? 1 : 0;
+    EXPECT_EQ(pulled[frame * channels + 1] - pulled[frame * channels], 1);
+  }
+  EXPECT_EQ(merges, 2);
+}
+
+TEST_F(AudioPlayoutTest, ABurstFarAboveTheTargetStillTrims) {
+  auto playout = make();
+  push(playout, 3840 + 480);
+  ASSERT_TRUE(pull_and_refill(playout, 480, 50));
+  const auto stats = playout.statistics();
+  EXPECT_EQ(stats.trims, 1U);
+  EXPECT_EQ(stats.trimmed_frames, 1920U);
+  EXPECT_EQ(stats.caught_up_frames, 0U);
+}
+
+TEST_F(AudioPlayoutTest, TheRecentPeakFallsBackAfterACalmFiveSeconds) {
+  auto playout = make();
+  push(playout, 4320);
+  ASSERT_TRUE(pull_and_refill(playout, 480, 50));
+  EXPECT_GE(playout.statistics().recent_maximum_frames, 3840U);
+  // Back near the target for a while, the peak follows it down.
+  ASSERT_TRUE(pull_and_refill(playout, 480, 50 * 12));
+  const auto stats = playout.statistics();
+  EXPECT_LE(stats.recent_maximum_frames, 1920U + 480U);
+  EXPECT_GE(stats.maximum_buffered_frames, 4320U);
+}
+
+TEST_F(AudioPlayoutTest, AudioAfterATrimRampsInFromTheLastSamplePlayed) {
+  auto playout = make();
+  constexpr std::size_t frames = 480;
+  const std::vector<std::int16_t> loud(frames * channels, 1000);
+  for (int packet = 0; packet < 12; ++packet) {
+    playout.push(loud);
+  }
+  std::vector<std::int16_t> pulled(frames * channels);
+  // Every pull leaves 5280 frames, so the window ending on the 50th pull
+  // trims; then the queue switches from 1000 to -1000.
+  for (int round = 0; round < 50; ++round) {
+    ASSERT_EQ(playout.pull(pulled), frames);
+    const std::vector<std::int16_t> quiet(frames * channels,
+                                          round < 38 ? 1000 : -1000);
+    playout.push(quiet);
+  }
+  ASSERT_EQ(playout.statistics().trims, 1U);
+  EXPECT_EQ(pulled[(frames - 1) * channels], 1000);
+  ASSERT_EQ(playout.pull(pulled), frames);
+  const std::size_t ramp = rate / 1000 * AudioPlayout::declick_ms;
+  // Starts at the last sample played and moves a little at a time.
+  EXPECT_EQ(pulled[0], 1000);
+  for (std::size_t frame = 1; frame < frames; ++frame) {
+    const auto step = pulled[frame * channels] - pulled[(frame - 1) * channels];
+    EXPECT_LE(std::abs(step), 2000 / static_cast<int>(ramp) + 1) << frame;
+    EXPECT_EQ(pulled[frame * channels + 1], pulled[frame * channels]);
+  }
+  // And ends on the audio after the skip, untouched.
+  EXPECT_EQ(pulled[ramp * channels], -1000);
+  EXPECT_EQ(pulled[(frames - 1) * channels], -1000);
 }
 
 TEST_F(AudioPlayoutTest, LargeRenderQuantaNeverTrim) {
@@ -213,11 +329,29 @@ TEST_F(AudioPlayoutTest, AConcurrentProducerAndConsumerKeepTheAudioInOrder) {
   EXPECT_TRUE(ordered);
   const auto stats = playout.statistics();
   const auto accounted = received + stats.dropped_frames +
-                         stats.trimmed_frames + stats.buffered_frames;
+                         stats.trimmed_frames + stats.caught_up_frames +
+                         stats.buffered_frames;
   EXPECT_EQ(stats.pushed_frames, packets * packet_frames);
   EXPECT_LE(accounted, stats.pushed_frames);
   EXPECT_LT(stats.pushed_frames - accounted, AudioPlayout::block_frames);
   EXPECT_LE(stats.maximum_buffered_frames, playout.target_frames() * 3);
+}
+
+TEST_F(AudioPlayoutTest, RetargetingMovesTheDelayAndTheBufferLimit) {
+  auto grown = AudioPlayout::create(channels, rate, 40, 120);
+  ASSERT_TRUE(grown);
+  EXPECT_EQ(grown->target_frames(), 1920U);
+  push(*grown, 7200);
+  EXPECT_EQ(grown->statistics().buffered_frames, 5760U);
+  EXPECT_EQ(grown->statistics().overflows, 1U);
+  grown->retarget(120);
+  EXPECT_EQ(grown->target_frames(), 5760U);
+  push(*grown, 7200);
+  EXPECT_EQ(grown->statistics().buffered_frames, 12960U);
+  grown->retarget(1000);
+  EXPECT_EQ(grown->target_frames(), 5760U);
+  grown->retarget(1);
+  EXPECT_EQ(grown->target_frames(), rate * AudioPlayout::min_target_ms / 1000);
 }
 
 }  // namespace
